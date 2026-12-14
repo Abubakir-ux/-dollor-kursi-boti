@@ -3,6 +3,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import time
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -32,7 +33,7 @@ OWNER_ID = int(os.getenv("OWNER_ID") or 0)
 CHANNEL_URL = os.getenv("CHANNEL_URL") or (
     f"https://t.me/{CHANNEL_ID[1:]}" if CHANNEL_ID.startswith("@") else "")
 TZ = ZoneInfo("Asia/Tashkent")
-CACHE_SECONDS = 600
+REFRESH_SECONDS = 300
 
 dp = Dispatcher()
 cache = {"data": None, "at": 0.0, "updated": None, "best": None, "previous": None}
@@ -42,18 +43,38 @@ KEYBOARD = InlineKeyboardMarkup(inline_keyboard=[[
     InlineKeyboardButton(text="🔄 Yangilash", callback_data="refresh")]])
 
 
-async def get_data():
-    """10 daqiqalik kesh: saytlarga har bir foydalanuvchi uchun so'rov ketmaydi."""
+async def update_cache():
     async with lock:
-        if time.monotonic() - cache["at"] > CACHE_SECONDS or not cache["data"]:
-            data = await fetch_all()
-            if data["banks"]:
-                banks = data["banks"].values()
-                best = (max(r[0] for r in banks), min(r[1] for r in banks))
-                if cache["best"] and best != cache["best"]:
-                    cache["previous"] = cache["best"]
-                cache.update(data=data, best=best, at=time.monotonic(),
-                             updated=datetime.now(TZ))
+        if cache["data"] and time.monotonic() - cache["at"] < 60:
+            return  # boshqa so'rov hozirgina yangiladi
+        data = await fetch_all()
+        if not data["banks"]:
+            return
+        old = cache["data"]
+        if old:  # bitta manba vaqtincha ishlamasa, oldingisi qoladi
+            for key in ("cbu", "gold", "rub"):
+                data[key] = data.get(key) or old.get(key)
+        banks = data["banks"].values()
+        best_now = (max(r[0] for r in banks), min(r[1] for r in banks))
+        if cache["best"] and best_now != cache["best"]:
+            cache["previous"] = cache["best"]
+        cache.update(data=data, best=best_now, at=time.monotonic(),
+                     updated=datetime.now(TZ))
+
+
+async def refresher():
+    """Kurslar fonda yangilanadi, foydalanuvchi kutib o'tirmaydi."""
+    while True:
+        try:
+            await update_cache()
+        except Exception:
+            log.exception("Kurslar yangilanmadi")
+        await asyncio.sleep(REFRESH_SECONDS)
+
+
+async def get_data():
+    if not cache["data"]:  # faqat server endi yongan paytda kutiladi
+        await update_cache()
     return cache["data"]
 
 
@@ -71,10 +92,10 @@ ERROR = "⚠️ Hozir kurslarni olib bo'lmadi. Birozdan keyin qayta urinib ko'ri
 # ---------- Shaxsiy chat tugmalari ----------
 # tugma -> (rubl/usd, so'mga o'giriladimi, so'rov matni)
 MODES = {
-    "💵 Dollar → So'm": ("usd", True, "Necha dollar? Raqam yozing:"),
-    "💰 So'm → Dollar": ("usd", False, "Necha so'm? Raqam yozing:"),
-    "🇷🇺 Rubl → So'm": ("rub", True, "Necha rubl? Raqam yozing:"),
-    "💰 So'm → Rubl": ("rub", False, "Necha so'm? Raqam yozing:"),
+    "💵 Dollar → So'm": ("usd", True, "💵 Necha dollar? Raqam yozing, masalan: <b>100</b> yoki <b>1 ming</b>"),
+    "💰 So'm → Dollar": ("usd", False, "💰 Necha so'm? Raqam yozing, masalan: <b>400000</b> yoki <b>400 ming</b>"),
+    "🇷🇺 Rubl → So'm": ("rub", True, "🇷🇺 Necha rubl? Raqam yozing, masalan: <b>5000</b> yoki <b>5 ming</b>"),
+    "💰 So'm → Rubl": ("rub", False, "💰 Necha so'm? Raqam yozing, masalan: <b>400000</b> yoki <b>400 ming</b>"),
 }
 BTN_NOTIFY, BTN_CHANNEL = "🔔 Xabarnoma", "📢 Kanal"
 labels = [*MODES, BTN_NOTIFY, BTN_CHANNEL]
@@ -86,45 +107,72 @@ user_mode: dict[int, str] = {}
 PRIVATE = F.chat.type == "private"
 
 
-def best(rates, to_som):
-    """Eng yuqori narx: so'mga o'girishda bank olish, aks holda bank sotish narxi."""
-    idx = 0 if to_som else 1
-    prices = {name: r[idx] for name, r in rates.items() if r[idx]}
-    if not prices:
-        return None
-    top = max(prices.values())
-    return top, [n for n, p in prices.items() if p == top], prices
+def amount_text(x):
+    return money(round(x, 2))
+
+
+def bank_list(names):
+    more = f" va yana {len(names) - 3} ta" if len(names) > 3 else ""
+    return ", ".join(names[:3]) + more
 
 
 def convert(data, mode, amount):
     currency, to_som, _ = MODES[mode]
-    rates = data["banks"] if currency == "usd" else data.get("rub")
-    found = best(rates, to_som) if rates else None
-    if not found:
+    rates = data["banks"] if currency == "usd" else data.get("rub") or {}
+    idx = 0 if to_som else 1  # so'mga: bank oladi, valyutaga: bank sotadi
+    prices = {name: r[idx] for name, r in rates.items() if r[idx]}
+    if not prices:
         return ERROR
-    price, banks, prices = found
-    unit = "$" if currency == "usd" else "₽"
-    if to_som:
-        text = (f"{money(amount)} {unit} = <b>{money(round(amount * price, 2))} so'm</b>\n"
-                f"Kurs (eng yuqori, bank oladi): {money(price)} so'm")
-    else:
-        text = (f"{money(amount)} so'm = <b>{money(round(amount / price, 2))} {unit}</b>\n"
-                f"Kurs (eng yuqori, bank sotadi): {money(price)} so'm")
-    text += f"\n🏦 {', '.join(banks)}"
-    if not to_som:
-        low = min(prices.values())
-        if low < price:
-            names = ", ".join(n for n, p in prices.items() if p == low)
-            text += (f"\n\n💡 Eng arzon sotadigan: {names} ({money(low)} so'm), "
-                     f"u yerda {money(round(amount / low, 2))} {unit} bo'ladi")
-    return text + f"\n🕒 {cache['updated']:%d.%m.%Y %H:%M}"
+
+    # So'm olayotganda qimmat kurs yaxshi, valyuta olayotganda arzon kurs yaxshi
+    good = max(prices.values()) if to_som else min(prices.values())
+    bad = min(prices.values()) if to_som else max(prices.values())
+
+    unit, icon = ("dollar", "💵") if currency == "usd" else ("rubl", "🇷🇺")
+    src, dst = (unit, "so'm") if to_som else ("so'm", unit)
+    result = lambda p: amount * p if to_som else amount / p
+    names = lambda p: bank_list([n for n, v in prices.items() if v == p])
+
+    lines = [
+        f"{icon if to_som else '💰'} <b>{amount_text(amount)} {src} = "
+        f"{amount_text(result(good))} {dst}</b>",
+        "",
+        f"🏦 <b>Eng yaxshi: {names(good)}</b>",
+        f"{'📈' if to_som else '📉'} 1 {unit} = {money(good)} so'm → "
+        f"<b>{amount_text(result(good))} {dst}</b>",
+        "",
+        f"⚠️ <b>Eng past: {names(bad)}</b>",
+        f"{'📉' if to_som else '📈'} 1 {unit} = {money(bad)} so'm → "
+        f"{amount_text(result(bad))} {dst}",
+        "",
+        f"💡 Farq: <b>{amount_text(abs(result(good) - result(bad)))} {dst}</b>",
+        f"<i>Bank {unit}ingizni shu kurs bo'yicha sotib oladi.</i>" if to_som
+        else f"<i>Bank sizga {unit}ni shu kurs bo'yicha sotadi.</i>",
+        "",
+    ]
+    if CHANNEL_ID.startswith("@"):
+        lines.append(f"📢 Kunlik kurslar va quyma oltin narxlarini {CHANNEL_ID} "
+                     "kanalimizdan bilib olasiz.")
+    minutes = int((time.monotonic() - cache["at"]) // 60)
+    age = f"{minutes} daqiqa oldin" if minutes else "hozirgina"
+    lines.append(f"🕒 Kurslar {age} olingan")
+    return "\n".join(lines)
 
 
 def parse_amount(text):
+    """'400000', '400 ming', '1,5 mln', '1 199 000' -> son."""
+    t = text.lower().replace(" ", "").replace("\xa0", "")
+    m = re.fullmatch(r"([\d.,]+)(ming|k|mln|million|mlrd)?", t)
+    if not m:
+        return None
+    num, word = m.groups()
+    if re.fullmatch(r"\d{1,3}([.,]\d{3}){2,}", num):
+        num = re.sub(r"[.,]", "", num)  # 1,199,000 ko'rinishi
     try:
-        value = float(text.replace(" ", "").replace(",", "."))
+        value = float(num.replace(",", "."))
     except ValueError:
         return None
+    value *= {None: 1, "ming": 1e3, "k": 1e3, "mln": 1e6, "million": 1e6, "mlrd": 1e9}[word]
     return value if 0 < value <= 1e12 else None
 
 
@@ -245,7 +293,7 @@ async def amount_input(message: Message):
     if not mode:
         await message.answer("Avval pastdagi tugmalardan birini tanlang.", reply_markup=MENU)
     elif amount is None:
-        await message.answer("Faqat raqam yozing, masalan: 100")
+        await message.answer("Raqam yozing, masalan: 100 yoki 400 ming")
     else:
         data = await get_data()
         await message.answer(convert(data, mode, amount) if data else ERROR)
@@ -318,6 +366,7 @@ def main():
             await bot.set_webhook(f"{BASE_URL}/webhook", secret_token=secret,
                                   allowed_updates=["message", "callback_query"])
         await load_subscribers(bot)
+        tasks.append(asyncio.create_task(refresher()))
         tasks.append(asyncio.create_task(autopost(bot)))
 
     dp.startup.register(on_startup)

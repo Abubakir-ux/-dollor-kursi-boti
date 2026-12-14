@@ -10,6 +10,7 @@ log = logging.getLogger("rates")
 
 GOLDENPAGES = "https://www.goldenpages.uz/uz/kurs-obmena-dollara-v-uzbekistane/"
 BANKUZ = "https://bank.uz/uz/currency"
+GOLDENPAGES_RUB = "https://www.goldenpages.uz/en/kurs-obmena-rublya-v-uzbekistane/"
 CBU_USD = "https://cbu.uz/uz/arkhiv-kursov-valyut/json/USD/"
 CBU_GOLD = "https://cbu.uz/uz/banknotes-coins/gold-bars/prices/"
 
@@ -25,7 +26,7 @@ BANKS = {
     "Poytaxt bank": ["poytaxtbank"],
     "Anorbank": ["anorbank", "anor"],
     "BRB": ["brb", "biznesnirivojlantirishbanki"],
-    "Milliy bank": ["ozbekistonmilliybanki", "milliybank", "nbu"],
+    "Milliy bank": ["ozbekistonmilliybanki", "milliybank", "nbu", "nationalbankofuzbekistan"],
     "Kapitalbank": ["kapitalbank"],
     "Apexbank": ["apexbank", "apex"],
     "Hayot Bank": ["hayotbank"],
@@ -37,14 +38,14 @@ BANKS = {
     "Infinbank": ["infinbank"],
     "Orient Finans Bank": ["orientfinansbank"],
     "Ziraat Bank": ["ziraatbank", "ziraatbankuzbekistan"],
-    "Xalq banki": ["xalqbanki", "xalqbank"],
+    "Xalq banki": ["xalqbanki", "xalqbank", "thepeoplesbank"],
     "KDB Bank": ["kdbbankuzbekiston", "kdbbankuzbekistan", "kdbbank"],
     "Universal bank": ["universalbank"],
     "Openbank": ["openbank"],
     "Tenge Bank": ["tengebank"],
     "Ipak Yo'li bank": ["ipakyolibank", "ipakyulibank"],
     "Octobank": ["octobank"],
-    "MKBank": ["mkbank", "mikrokreditbank"],
+    "MKBank": ["mkbank", "mikrokreditbank", "microcreditbank"],
     "Aloqabank": ["aloqabank"],
     "Ipoteka bank": ["ipotekabank"],
     "Asia Alliance Bank": ["asiaalliancebank"],
@@ -59,6 +60,7 @@ USD_MIN, USD_MAX = 9_000, 20_000
 
 
 def bank_name(text):
+    text = re.sub(r"\(.*?\)", "", text)  # "(former ...)" qismini olib tashlash
     key = re.sub(r"[^a-z0-9]", "", text.lower())
     return ALIASES.get(key)
 
@@ -126,6 +128,36 @@ def parse_bankuz(html):
     return {b: (buy[b], sell[b]) for b in buy if b in sell and buy[b] <= sell[b]}
 
 
+def parse_rub(html):
+    """{bank: (sotib olish yoki None, sotish)}. 1 rubl uchun so'm."""
+    t = tokens(html)
+    result = {}
+    for i, word in enumerate(t):
+        name = bank_name(word)
+        if not name:
+            continue
+        cells = []
+        for nxt in t[i + 1:i + 3]:
+            n = number(nxt)
+            if nxt.strip() in ("-", "–", "—"):
+                cells.append(None)
+            elif n is not None and 20 <= n <= 400:
+                cells.append(n)
+            else:
+                break
+        if len(cells) == 2 and cells[1] is not None and (cells[0] or 0) <= cells[1]:
+            result[name] = (cells[0], cells[1])
+    return result
+
+
+async def fetch_rub(session):
+    try:
+        return parse_rub(await get_text(session, GOLDENPAGES_RUB))
+    except Exception as e:
+        log.warning("rubl kursi olinmadi: %r", e)
+        return {}
+
+
 def parse_gold(html):
     """{gramm: sotuv narxi}. Har qatorning birinchi narxi - sotish narxi."""
     text = " ".join(tokens(html))
@@ -183,6 +215,6 @@ async def fetch_gold(session):
 async def fetch_all():
     timeout = aiohttp.ClientTimeout(total=25)
     async with aiohttp.ClientSession(headers=HEADERS, timeout=timeout) as s:
-        (banks, source), cbu, gold = await asyncio.gather(
-            fetch_banks(s), fetch_cbu(s), fetch_gold(s))
-    return {"banks": banks, "source": source, "cbu": cbu, "gold": gold}
+        (banks, source), cbu, gold, rub = await asyncio.gather(
+            fetch_banks(s), fetch_cbu(s), fetch_gold(s), fetch_rub(s))
+    return {"banks": banks, "source": source, "cbu": cbu, "gold": gold, "rub": rub}

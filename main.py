@@ -12,7 +12,9 @@ from aiogram import Bot, Dispatcher, F
 from aiogram.client.default import DefaultBotProperties
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
 from aiogram.filters import Command, CommandStart
-from aiogram.types import (CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup,
+from io import BytesIO
+
+from aiogram.types import (BufferedInputFile, CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup,
                            KeyboardButton, Message, ReplyKeyboardMarkup)
 from aiogram.webhook.aiohttp_server import SimpleRequestHandler, setup_application
 from aiohttp import web
@@ -30,7 +32,7 @@ TOKEN = os.environ["BOT_TOKEN"]
 BASE_URL = os.getenv("RENDER_EXTERNAL_URL", "").rstrip("/")  # Render o'zi beradi
 PORT = int(os.getenv("PORT", "10000"))
 CHANNEL_ID = os.getenv("CHANNEL_ID", "")                     # ixtiyoriy
-POST_TIMES = [t.strip() for t in os.getenv("POST_TIMES", "09:00,13:00,18:00").split(",")]
+POST_TIMES = [t.strip() for t in os.getenv("POST_TIMES", "08:00,13:00,18:00").split(",")]
 FOOTER = os.getenv("FOOTER", "")
 OWNER_ID = int(os.getenv("OWNER_ID") or 0)
 CHANNEL_URL = os.getenv("CHANNEL_URL") or (
@@ -39,6 +41,8 @@ TZ = ZoneInfo("Asia/Tashkent")
 REFRESH_SECONDS = 300
 
 dp = Dispatcher()
+history = {"date": None, "best": None, "prev": None}  # kechagi/bugungi eng yaxshi kurs
+app_bot = {}
 cache = {"data": None, "at": 0.0, "updated": None, "best": None, "previous": None}
 lock = asyncio.Lock()
 
@@ -46,9 +50,10 @@ KEYBOARD = InlineKeyboardMarkup(inline_keyboard=[[
     InlineKeyboardButton(text="🔄 Yangilash", callback_data="refresh")]])
 
 
-async def update_cache():
+async def update_cache(force=False):
+    changed = False
     async with lock:
-        if cache["data"] and time.monotonic() - cache["at"] < 60:
+        if not force and cache["data"] and time.monotonic() - cache["at"] < 60:
             return  # boshqa so'rov hozirgina yangiladi
         data = await fetch_all()
         if not data["banks"]:
@@ -59,10 +64,18 @@ async def update_cache():
                 data[key] = data.get(key) or old.get(key)
         banks = data["banks"].values()
         best_now = (max(r[0] for r in banks), min(r[1] for r in banks))
-        if cache["best"] and best_now != cache["best"]:
-            cache["previous"] = cache["best"]
-        cache.update(data=data, best=best_now, at=time.monotonic(),
-                     updated=datetime.now(TZ))
+        now = datetime.now(TZ)
+        today = now.strftime("%Y-%m-%d")
+        if history["date"] != today:  # yangi kun: kechagi oxirgi kurs solishtirish uchun qoladi
+            if history["best"]:
+                history["prev"] = history["best"]
+            history["date"], changed = today, True
+        if history["best"] != list(best_now):
+            history["best"], changed = list(best_now), True
+        cache["previous"] = tuple(history["prev"]) if history["prev"] else None
+        cache.update(data=data, best=best_now, at=time.monotonic(), updated=now)
+    if changed and app_bot.get("bot"):
+        await save_subscribers(app_bot["bot"])
 
 
 async def refresher():
@@ -183,49 +196,100 @@ def parse_amount(text):
 # ---------- Obunachilar (egasining chatidagi qadalgan xabarda saqlanadi) ----------
 MARK = "OBUNACHILAR\n"
 subscribers: set[int] = set()
-store = {"msg_id": None, "loaded": False}
+store = {"msg_id": None, "loaded": False, "file": None, "branches_ok": True}
 
 
 async def load_subscribers(bot: Bot):
+    """Obunachilar va kechagi kurs egasining chatidagi qadalgan xabardan o'qiladi."""
     if not OWNER_ID:
         return
     try:
         pinned = (await bot.get_chat(OWNER_ID)).pinned_message
         text = getattr(pinned, "text", None)
         if text and text.startswith(MARK):
-            subscribers.update(json.loads(text[len(MARK):]))
+            data = json.loads(text[len(MARK):])
+            if isinstance(data, list):  # eski format
+                data = {"s": data}
+            subscribers.update(data.get("s", []))
+            saved = data.get("h") or {}
+            if saved.get("date") and not history["date"]:
+                history.update({k: saved.get(k) for k in history})
+            store["file"] = data.get("f")
             store["msg_id"] = pinned.message_id
         store["loaded"] = True
     except Exception:
         log.exception("Obunachilar yuklanmadi")
 
 
-async def save_subscribers(bot: Bot):
+async def save_subscribers(bot: Bot) -> bool:
+    """Holatni qadalgan xabarga yozadi. Muvaffaqiyatli bo'lsa True."""
     if not OWNER_ID:
-        return
+        return False
     if not store["loaded"]:
         await load_subscribers(bot)
         if not store["loaded"]:
-            return  # eski ro'yxat ustidan yozib yubormaslik uchun
-    text = MARK + json.dumps(sorted(subscribers), separators=(",", ":"))
+            return False  # eski ro'yxat ustidan yozib yubormaslik uchun
+    text = MARK + json.dumps({"s": sorted(subscribers), "h": history, "f": store["file"]},
+                             separators=(",", ":"))
     if len(text) > 4000:
         log.error("Obunachilar ro'yxati to'ldi, baza kerak")
-        return
+        return False
     try:
         if store["msg_id"]:
             await bot.edit_message_text(text, chat_id=OWNER_ID,
                                         message_id=store["msg_id"], parse_mode=None)
-            return
+            return True
     except TelegramBadRequest as e:
         if "not modified" in str(e):
-            return
+            return True
     try:
         msg = await bot.send_message(OWNER_ID, text, parse_mode=None,
                                      disable_notification=True)
         store["msg_id"] = msg.message_id
         await bot.pin_chat_message(OWNER_ID, msg.message_id, disable_notification=True)
+        return True
     except Exception:
         log.exception("Obunachilar saqlanmadi")
+        return False
+
+
+async def load_branches(bot: Bot):
+    """Bot orqali qo'shilgan filiallar zaxira faylidan tiklanadi."""
+    f = store["file"]
+    if not f:
+        return
+    try:
+        buf = BytesIO()
+        await bot.download(f["id"], destination=buf)
+        items = [e for e in json.loads(buf.getvalue().decode()) if br.valid_extra(e)]
+        br.EXTRA[:] = items
+        log.info("Qo'shilgan filiallar tiklandi: %d ta", len(items))
+    except Exception:
+        store["branches_ok"] = False  # bo'sh ro'yxat bilan zaxira ustidan yozib yubormaslik uchun
+        log.exception("Filiallar zaxirasi o'qilmadi")
+
+
+async def save_branches(bot: Bot):
+    """Ro'yxatni fayl qilib egasining chatiga yuboradi, file_id ni qadalgan xabarga yozadi."""
+    if not store["branches_ok"]:
+        raise RuntimeError("zaxira fayli o'qilmagan, yozish xavfli (Logs'ni ko'ring)")
+    data = json.dumps(br.EXTRA, ensure_ascii=False, indent=1).encode()
+    msg = await bot.send_document(
+        OWNER_ID, BufferedInputFile(data, filename="filiallar_zaxira.json"),
+        caption="Filiallar zaxirasi. Bu xabarni o'chirmang.", disable_notification=True)
+    old, store["file"] = store["file"], {"id": msg.document.file_id, "m": msg.message_id}
+    if not await save_subscribers(bot):
+        store["file"] = old
+        try:
+            await bot.delete_message(OWNER_ID, msg.message_id)
+        except Exception:
+            pass
+        raise RuntimeError("holat saqlanmadi (OWNER_ID to'g'rimi?)")
+    if old:
+        try:
+            await bot.delete_message(OWNER_ID, old["m"])
+        except Exception:
+            pass
 
 
 # ---------- Handlerlar ----------
@@ -258,6 +322,147 @@ async def post_now(message: Message, bot: Bot):
         await message.answer(f"❌ Kanalga yuborilmadi: {e}", parse_mode=None)
         return
     await message.answer("✅ Kanalga yuborildi")
+
+
+# ---------- Filial qo'shish (faqat egasi) ----------
+ADMIN = F.from_user.id == OWNER_ID
+adding: dict[int, dict] = {}
+COORD = re.compile(r"^\s*(-?\d{1,2}(?:\.\d+)?)\s*[,;\s]\s*(-?\d{1,3}(?:\.\d+)?)\s*$")
+
+
+def grid(labels, prefix, cols=2):
+    rows, row = [], []
+    for i, label in enumerate(labels):
+        row.append(InlineKeyboardButton(text=label, callback_data=f"{prefix}{i}"))
+        if len(row) == cols:
+            rows.append(row)
+            row = []
+    if row:
+        rows.append(row)
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def step_is(step):
+    return lambda m: (adding.get(m.chat.id) or {}).get("step") == step
+
+
+@dp.message(Command("filial_qosh"), ADMIN, PRIVATE)
+async def add_start(message: Message):
+    adding[message.chat.id] = {"step": "bank"}
+    await message.answer("🏦 Qaysi bankning filialini qo'shamiz? (bekor qilish: /bekor)",
+                         reply_markup=grid(br.BANK_LIST, "ab:", 2))
+
+
+@dp.message(Command("bekor"), ADMIN, PRIVATE)
+async def add_cancel(message: Message):
+    adding.pop(message.chat.id, None)
+    await message.answer("Bekor qilindi.")
+
+
+@dp.callback_query(F.data.startswith("ab:"), ADMIN)
+async def add_bank(call: CallbackQuery):
+    state = adding.get(call.from_user.id)
+    if state is None:
+        await call.answer("Avval /filial_qosh yozing", show_alert=True)
+        return
+    state.update(step="region", b=int(call.data[3:]))
+    await call.answer()
+    await call.message.answer(f"🏦 <b>{escape(br.BANK_LIST[state['b']])}</b>. Viloyatni tanlang:",
+                              reply_markup=grid(br.REGIONS, "ar:", 2))
+
+
+@dp.callback_query(F.data.startswith("ar:"), ADMIN)
+async def add_region(call: CallbackQuery):
+    state = adding.get(call.from_user.id)
+    if state is None or "b" not in state:
+        await call.answer("Avval /filial_qosh yozing", show_alert=True)
+        return
+    state.update(step="text", r=int(call.data[3:]))
+    await call.answer()
+    await call.message.answer(
+        "✍️ Filial nomi va manzilini <b>bitta xabarda</b> yozing:\n"
+        "<code>Chilonzor filiali | Bunyodkor ko'chasi 1</code>\n"
+        "Nom shart emas, faqat manzilni yozsangiz ham bo'ladi.")
+
+
+@dp.message(F.text, ADMIN, PRIVATE, step_is("text"), lambda m: m.text not in labels)
+async def add_text(message: Message):
+    name, sep, address = message.text.partition("|")
+    if not sep:
+        name, address = "Filial", name
+    name, address = name.strip() or "Filial", address.strip()
+    if not address:
+        await message.answer("Manzil bo'sh bo'lmasin. Qayta yozing.")
+        return
+    adding[message.chat.id].update(step="loc", name=name, address=address)
+    await message.answer("📍 Endi <b>lokatsiyani</b> yuboring: 📎 → Lokatsiya (joyni xaritadan tanlang).\n"
+                         "Yoki koordinatani yozing: <code>41.2753, 69.2038</code>")
+
+
+async def add_finish(message: Message, bot: Bot, lat: float, lon: float):
+    state = adding[message.chat.id]
+    entry = {"bank": br.BANK_LIST[state["b"]], "region": br.REGIONS[state["r"]],
+             "name": state["name"], "address": state["address"], "lat": lat, "lon": lon}
+    br.EXTRA.append(entry)
+    try:
+        await save_branches(bot)
+    except Exception as e:
+        br.EXTRA.remove(entry)
+        await message.answer(f"❌ Saqlab bo'lmadi: {e}", parse_mode=None)
+        return
+    adding.pop(message.chat.id, None)
+    count = len(br.get(state["b"], state["r"]))
+    await message.answer(
+        f"✅ Qo'shildi: <b>{escape(entry['bank'])}</b>, {escape(entry['region'])}\n"
+        f"🏢 {escape(entry['name'])}\n📍 {escape(entry['address'])}\n\n"
+        f"Shu viloyatda bu bankning filiallari: <b>{count}</b> ta.\n"
+        "Yana qo'shish: /filial_qosh  |  O'chirish: /filial_ochir")
+
+
+@dp.message(F.location, ADMIN, PRIVATE, step_is("loc"))
+async def add_location(message: Message, bot: Bot):
+    await add_finish(message, bot, message.location.latitude, message.location.longitude)
+
+
+@dp.message(F.text, ADMIN, PRIVATE, step_is("loc"), lambda m: m.text not in labels)
+async def add_coords(message: Message, bot: Bot):
+    m = COORD.match(message.text)
+    lat, lon = (float(m.group(1)), float(m.group(2))) if m else (None, None)
+    if lat is None or not (37 <= lat <= 46 and 55 <= lon <= 74):
+        await message.answer("Lokatsiya tugmasi orqali yuboring yoki koordinatani shunday yozing: "
+                             "<code>41.2753, 69.2038</code> (O'zbekiston hududida bo'lsin).")
+        return
+    await add_finish(message, bot, lat, lon)
+
+
+@dp.message(Command("filial_ochir"), ADMIN, PRIVATE)
+async def del_list(message: Message):
+    if not br.EXTRA:
+        await message.answer("Bot orqali qo'shilgan filial yo'q.")
+        return
+    rows = [[InlineKeyboardButton(
+        text=f"🗑 {e['bank']} · {e['region']} · {e['name']}"[:60], callback_data=f"fd:{i}")]
+        for i, e in enumerate(br.EXTRA)]
+    await message.answer("Qaysi filialni o'chiramiz?",
+                         reply_markup=InlineKeyboardMarkup(inline_keyboard=rows[:90]))
+
+
+@dp.callback_query(F.data.startswith("fd:"), ADMIN)
+async def del_one(call: CallbackQuery, bot: Bot):
+    i = int(call.data[3:])
+    if i >= len(br.EXTRA):
+        await call.answer("Ro'yxat o'zgargan, /filial_ochir ni qayta yozing", show_alert=True)
+        return
+    entry = br.EXTRA.pop(i)
+    try:
+        await save_branches(bot)
+    except Exception as e:
+        br.EXTRA.insert(i, entry)
+        await call.answer(f"Saqlab bo'lmadi: {e}", show_alert=True)
+        return
+    await call.answer("O'chirildi")
+    await call.message.answer(f"🗑 O'chirildi: {escape(entry['bank'])} · {escape(entry['region'])} · "
+                              f"{escape(entry['name'])}")
 
 
 @dp.message(F.text.in_(MODES), PRIVATE)
@@ -434,6 +639,7 @@ async def autopost(bot: Bot):
         if now.strftime("%H:%M") in POST_TIMES and slot != sent:
             sent = slot
             try:
+                await update_cache(force=True)  # keshdan emas, hozir bankdan yangisini olamiz
                 text = await get_message()
                 if text:
                     await broadcast(bot, text)
@@ -451,6 +657,7 @@ async def health(_):
 def main():
     bot = Bot(TOKEN, default=DefaultBotProperties(parse_mode="HTML"))
     tasks = []
+    app_bot["bot"] = bot
 
     async def on_startup():
         if BASE_URL:
@@ -458,6 +665,7 @@ def main():
             await bot.set_webhook(f"{BASE_URL}/webhook", secret_token=secret,
                                   allowed_updates=["message", "callback_query"])
         await load_subscribers(bot)
+        await load_branches(bot)
         tasks.append(asyncio.create_task(refresher()))
         tasks.append(asyncio.create_task(autopost(bot)))
 

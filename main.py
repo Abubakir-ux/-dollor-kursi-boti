@@ -17,6 +17,9 @@ from aiogram.types import (CallbackQuery, InlineKeyboardButton, InlineKeyboardMa
 from aiogram.webhook.aiohttp_server import SimpleRequestHandler, setup_application
 from aiohttp import web
 
+from html import escape
+
+import branches as br
 from message import build, money
 from rates import fetch_all
 
@@ -122,7 +125,7 @@ def convert(data, mode, amount):
     idx = 0 if to_som else 1  # so'mga: bank oladi, valyutaga: bank sotadi
     prices = {name: r[idx] for name, r in rates.items() if r[idx]}
     if not prices:
-        return ERROR
+        return ERROR, None
 
     # So'm olayotganda qimmat kurs yaxshi, valyuta olayotganda arzon kurs yaxshi
     good = max(prices.values()) if to_som else min(prices.values())
@@ -156,7 +159,8 @@ def convert(data, mode, amount):
     minutes = int((time.monotonic() - cache["at"]) // 60)
     age = f"{minutes} daqiqa oldin" if minutes else "hozirgina"
     lines.append(f"🕒 Kurslar {age} olingan")
-    return "\n".join(lines)
+    best_bank = next(n for n, v in prices.items() if v == good)
+    return "\n".join(lines), best_bank
 
 
 def parse_amount(text):
@@ -296,7 +300,100 @@ async def amount_input(message: Message):
         await message.answer("Raqam yozing, masalan: 100 yoki 400 ming")
     else:
         data = await get_data()
-        await message.answer(convert(data, mode, amount) if data else ERROR)
+        if not data:
+            await message.answer(ERROR)
+            return
+        text, bank = convert(data, mode, amount)
+        markup = None
+        if bank in br.BANK_LIST:
+            markup = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
+                text=f"📍 {bank} filiallari", callback_data=f"br:{br.BANK_LIST.index(bank)}")]])
+        await message.answer(text, reply_markup=markup)
+
+
+# ---------- Filiallar ----------
+def region_menu(b):
+    rows, row = [], []
+    for i, (name, _) in enumerate(br.REGIONS):
+        row.append(InlineKeyboardButton(text=name, callback_data=f"rg:{b}:{i}"))
+        if len(row) == 2:
+            rows.append(row)
+            row = []
+    if row:
+        rows.append(row)
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+async def card(b, r, i):
+    items = await br.fetch_branches(b, r)
+    bank, region = br.BANK_LIST[b], br.REGIONS[r][0]
+    back = [InlineKeyboardButton(text="🗺 Boshqa viloyat", callback_data=f"br:{b}")]
+    if items is None:
+        return (f"⚠️ Filiallar bazasiga hozir ulanib bo'lmadi. Birozdan keyin qayta urinib ko'ring.",
+                InlineKeyboardMarkup(inline_keyboard=[back]))
+    if not items:
+        return (f"😕 {escape(region)}da <b>{escape(bank)}</b> filiali xaritada topilmadi.",
+                InlineKeyboardMarkup(inline_keyboard=[back]))
+    i %= len(items)
+    item = items[i]
+    address = await br.address_of(item)
+    lines = [f"🏦 <b>{escape(bank)}</b> — {escape(region)} ({i + 1}/{len(items)})",
+             f"🏢 {escape(item['name'])}",
+             f"📍 {escape(address) if address else 'Manzil kiritilmagan, xaritada ko`rishingiz mumkin'}"]
+    if item["phone"]:
+        lines.append(f"📞 {escape(item['phone'])}")
+    if item["hours"]:
+        lines.append(f"🕘 {escape(item['hours'])}")
+    rows = [[InlineKeyboardButton(text="✅ To'g'ri keldi", callback_data=f"ok:{b}:{r}:{i}"),
+             InlineKeyboardButton(text="➡️ Keyingisi", callback_data=f"bn:{b}:{r}:{i + 1}")]]
+    if len(items) > 1:
+        rows.append([InlineKeyboardButton(text="⬅️ Oldingisi", callback_data=f"bn:{b}:{r}:{i - 1}")])
+    rows.append(back)
+    return "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+async def edit(call, text, markup):
+    try:
+        await call.message.edit_text(text, reply_markup=markup)
+    except TelegramBadRequest as e:
+        if "not modified" not in str(e):
+            raise
+
+
+@dp.callback_query(F.data.startswith("br:"))
+async def pick_region(call: CallbackQuery):
+    b = int(call.data.split(":")[1])
+    await call.answer()
+    await call.message.answer(
+        f"📍 <b>{escape(br.BANK_LIST[b])}</b> filiali kerak. Qaysi viloyatdansiz?",
+        reply_markup=region_menu(b))
+
+
+@dp.callback_query(F.data.startswith(("rg:", "bn:")))
+async def show_branch(call: CallbackQuery):
+    kind, *nums = call.data.split(":")
+    b, r, i = (int(nums[0]), int(nums[1]), int(nums[2]) if kind == "bn" else 0)
+    await call.answer()
+    if kind == "rg":
+        await edit(call, "⏳ Filiallar qidirilmoqda...", None)
+    text, markup = await card(b, r, i)
+    await edit(call, text, markup)
+
+
+@dp.callback_query(F.data.startswith("ok:"))
+async def confirm_branch(call: CallbackQuery, bot: Bot):
+    _, b, r, i = call.data.split(":")
+    b, r, i = int(b), int(r), int(i)
+    items = await br.fetch_branches(b, r)
+    if not items:
+        await call.answer("Filial topilmadi", show_alert=True)
+        return
+    item = items[i % len(items)]
+    await call.answer()
+    await bot.send_venue(
+        call.message.chat.id, item["lat"], item["lon"],
+        title=f"{br.BANK_LIST[b]} — {item['name']}"[:100],
+        address=(await br.address_of(item) or br.REGIONS[r][0])[:200])
 
 
 @dp.callback_query(F.data == "refresh")

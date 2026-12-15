@@ -1,0 +1,22 @@
+{
+  "Tenge Bank": {
+    "Toshkent shahri": [
+      {
+        "nom": "Chilonzor filiali",
+        "manzil": "Toshkent, Chilonzor tumani, Bunyodkor ko'chasi 1",
+        "lat": 41.2753,
+        "lon": 69.2038,
+        "telefon": "+998 71 200 00 00",
+        "vaqt": "09:00-18:00"
+      }
+    ],
+    "Samarqand": [
+      {
+        "nom": "Markaziy filial",
+        "manzil": "Samarqand, Registon ko'chasi 5",
+        "lat": 39.6542,
+        "lon": 66.9597
+      }
+    ]
+  }
+}

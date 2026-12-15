@@ -52,7 +52,23 @@ def load():
 
 
 DATA = load()
+EXTRA: list[dict] = []  # bot orqali qo'shilganlar (egasi qo'shadi, Telegram'da saqlanadi)
+
+
+def valid_extra(e):
+    try:
+        return (e["bank"] in BANK_LIST and e["region"] in REGIONS and e["name"] and e["address"]
+                and -90 <= float(e["lat"]) <= 90 and -180 <= float(e["lon"]) <= 180)
+    except Exception:
+        return False
 
 
 def get(bank_idx, region_idx):
-    return DATA.get((bank_idx, region_idx), [])
+    items = list(DATA.get((bank_idx, region_idx), []))
+    bank, region = BANK_LIST[bank_idx], REGIONS[region_idx]
+    for e in EXTRA:
+        if e["bank"] == bank and e["region"] == region:
+            items.append({"name": e["name"], "address": e["address"],
+                          "lat": float(e["lat"]), "lon": float(e["lon"]),
+                          "phone": e.get("phone"), "hours": e.get("hours")})
+    return items

@@ -1,1 +1,67 @@
-{}
+{
+ "Tenge Bank": {
+  "Toshkent shahri": [
+   {
+    "nom": "Bosh ofis",
+    "manzil": "Toshkent shahri, Yashnobod tumani, Parkent ko'chasi, 66"
+   },
+   {
+    "nom": "Toshkent bo'limi",
+    "manzil": "Toshkent shahri, Yakkasaroy tumani, Shota Rustaveli ko'chasi, 12A",
+    "telefon": "+998 71 200 12 45"
+   },
+   {
+    "nom": "CBS Novza",
+    "manzil": "Toshkent shahri, Chilonzor tumani, Muqimiy ko'chasi, 20B"
+   },
+   {
+    "nom": "CBS Yunusobod",
+    "manzil": "Toshkent shahri, Yunusobod tumani, 4-kvartal, Ahmad Donish ko'chasi, 1-uy"
+   },
+   {
+    "nom": "CBS Navoiy",
+    "manzil": "Toshkent shahri, Shayxontohur tumani, Alisher Navoiy ko'chasi, 35-uy"
+   },
+   {
+    "nom": "CBS Beshyog'och",
+    "manzil": "Toshkent shahri, Chilonzor tumani, Furqat ko'chasi, 169A"
+   },
+   {
+    "nom": "CBS Farhodskiy",
+    "manzil": "Toshkent shahri, Uchtepa tumani, Farhod ko'chasi, 6A-uy"
+   },
+   {
+    "nom": "CBS Aviasozlar",
+    "manzil": "Toshkent shahri, Yashnobod tumani, Aviasozlar-2 massivi, 46-uy"
+   },
+   {
+    "nom": "Universal kassa №1",
+    "manzil": "Toshkent shahri, Yunusobod tumani, Amir Temur shoh ko'chasi, 77A"
+   },
+   {
+    "nom": "Universal kassa №2",
+    "manzil": "Toshkent shahri, Yakkasaroy tumani, MKAD, 22-uy"
+   },
+   {
+    "nom": "Universal kassa №3",
+    "manzil": "Toshkent shahri, Shayxontohur tumani, Xadra ko'chasi, 2/1"
+   },
+   {
+    "nom": "Universal kassa №4",
+    "manzil": "Toshkent shahri, Sergeli tumani, TKAD, 68-uy"
+   }
+  ],
+  "Samarqand": [
+   {
+    "nom": "Samarqand filiali",
+    "manzil": "Samarqand shahri, Gagarin ko'chasi, 47B"
+   }
+  ],
+  "Farg'ona": [
+   {
+    "nom": "Farg'ona filiali",
+    "manzil": "Farg'ona shahri, Universitet ko'chasi, 39-uy"
+   }
+  ]
+ }
+}

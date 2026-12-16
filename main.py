@@ -22,7 +22,7 @@ from aiohttp import web
 from html import escape
 
 import branches as br
-from message import build, money
+from message import build, build_weekly, money, short
 from rates import fetch_all
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
@@ -32,6 +32,8 @@ TOKEN = os.environ["BOT_TOKEN"]
 BASE_URL = os.getenv("RENDER_EXTERNAL_URL", "").rstrip("/")  # Render o'zi beradi
 PORT = int(os.getenv("PORT", "10000"))
 CHANNEL_ID = os.getenv("CHANNEL_ID", "")                     # ixtiyoriy
+WEEKLY_DAY = int(os.getenv("WEEKLY_DAY") or 6)  # 0=dushanba ... 6=yakshanba
+WEEKLY_TIME = os.getenv("WEEKLY_TIME") or "09:00"
 POST_TIMES = [t.strip() for t in os.getenv("POST_TIMES", "08:00,13:00,18:00").split(",")]
 FOOTER = os.getenv("FOOTER", "")
 OWNER_ID = int(os.getenv("OWNER_ID") or 0)
@@ -42,6 +44,7 @@ REFRESH_SECONDS = 300
 
 dp = Dispatcher()
 history = {"date": None, "best": None, "prev": None}  # kechagi/bugungi eng yaxshi kurs
+days: dict[str, dict] = {}  # kunlik arxiv: sana -> {"b": xarid, "s": sotuv, "c": MB kursi}
 app_bot = {}
 cache = {"data": None, "at": 0.0, "updated": None, "best": None, "previous": None}
 lock = asyncio.Lock()
@@ -72,6 +75,9 @@ async def update_cache(force=False):
             history["date"], changed = today, True
         if history["best"] != list(best_now):
             history["best"], changed = list(best_now), True
+        days[today] = {"b": best_now[0], "s": best_now[1], "c": data.get("cbu")}
+        for old_day in sorted(days)[:-45]:  # oxirgi 45 kun yetadi
+            del days[old_day]
         cache["previous"] = tuple(history["prev"]) if history["prev"] else None
         cache.update(data=data, best=best_now, at=time.monotonic(), updated=now)
     if changed and app_bot.get("bot"):
@@ -147,19 +153,19 @@ def convert(data, mode, amount):
     unit, icon = ("dollar", "💵") if currency == "usd" else ("rubl", "🇷🇺")
     src, dst = (unit, "so'm") if to_som else ("so'm", unit)
     result = lambda p: amount * p if to_som else amount / p
-    names = lambda p: bank_list([n for n, v in prices.items() if v == p])
+    names = lambda p: bank_list([short(n) for n, v in prices.items() if v == p])
 
     lines = [
         f"{icon if to_som else '💰'} <b>{amount_text(amount)} {src} = "
         f"{amount_text(result(good))} {dst}</b>",
         "",
         f"🏦 <b>Eng yaxshi: {names(good)}</b>",
-        f"{'📈' if to_som else '📉'} 1 {unit} = {money(good)} so'm → "
-        f"<b>{amount_text(result(good))} {dst}</b>",
+        f"{'📈' if to_som else '📉'} 1 {unit} = {money(good)} so'm",
+        f"➜ <b>{amount_text(result(good))} {dst}</b>",
         "",
         f"⚠️ <b>Eng past: {names(bad)}</b>",
-        f"{'📉' if to_som else '📈'} 1 {unit} = {money(bad)} so'm → "
-        f"{amount_text(result(bad))} {dst}",
+        f"{'📉' if to_som else '📈'} 1 {unit} = {money(bad)} so'm",
+        f"➜ {amount_text(result(bad))} {dst}",
         "",
         f"💡 Farq: <b>{amount_text(abs(result(good) - result(bad)))} {dst}</b>",
         f"<i>Bank {unit}ingizni shu kurs bo'yicha sotib oladi.</i>" if to_som
@@ -196,7 +202,8 @@ def parse_amount(text):
 # ---------- Obunachilar (egasining chatidagi qadalgan xabarda saqlanadi) ----------
 MARK = "OBUNACHILAR\n"
 subscribers: set[int] = set()
-store = {"msg_id": None, "loaded": False, "file": None, "branches_ok": True}
+store = {"msg_id": None, "loaded": False, "f": None, "d": None, "ok": {"f": True, "d": True}}
+doc_lock = asyncio.Lock()
 
 
 async def load_subscribers(bot: Bot):
@@ -214,7 +221,7 @@ async def load_subscribers(bot: Bot):
             saved = data.get("h") or {}
             if saved.get("date") and not history["date"]:
                 history.update({k: saved.get(k) for k in history})
-            store["file"] = data.get("f")
+            store["f"], store["d"] = data.get("f"), data.get("d")
             store["msg_id"] = pinned.message_id
         store["loaded"] = True
     except Exception:
@@ -229,7 +236,7 @@ async def save_subscribers(bot: Bot) -> bool:
         await load_subscribers(bot)
         if not store["loaded"]:
             return False  # eski ro'yxat ustidan yozib yubormaslik uchun
-    text = MARK + json.dumps({"s": sorted(subscribers), "h": history, "f": store["file"]},
+    text = MARK + json.dumps({"s": sorted(subscribers), "h": history, "f": store["f"], "d": store["d"]},
                              separators=(",", ":"))
     if len(text) > 4000:
         log.error("Obunachilar ro'yxati to'ldi, baza kerak")
@@ -253,43 +260,68 @@ async def save_subscribers(bot: Bot) -> bool:
         return False
 
 
-async def load_branches(bot: Bot):
-    """Bot orqali qo'shilgan filiallar zaxira faylidan tiklanadi."""
-    f = store["file"]
+async def load_doc(bot: Bot, key: str):
+    """Zaxira faylini (egasining chatida) o'qiydi. Fayl yo'q bo'lsa None."""
+    f = store[key]
     if not f:
-        return
+        return None
     try:
         buf = BytesIO()
         await bot.download(f["id"], destination=buf)
-        items = [e for e in json.loads(buf.getvalue().decode()) if br.valid_extra(e)]
-        br.EXTRA[:] = items
-        log.info("Qo'shilgan filiallar tiklandi: %d ta", len(items))
+        return json.loads(buf.getvalue().decode())
     except Exception:
-        store["branches_ok"] = False  # bo'sh ro'yxat bilan zaxira ustidan yozib yubormaslik uchun
-        log.exception("Filiallar zaxirasi o'qilmadi")
+        store["ok"][key] = False  # bo'sh ro'yxat bilan zaxira ustidan yozib yubormaslik uchun
+        log.exception("Zaxira fayli o'qilmadi: %s", key)
+        return None
+
+
+async def save_doc(bot: Bot, key: str, payload, filename: str, caption: str):
+    """Ma'lumotni fayl qilib egasining chatiga yuboradi, file_id ni qadalgan xabarga yozadi."""
+    async with doc_lock:
+        if not store["ok"][key]:
+            raise RuntimeError("zaxira fayli o'qilmagan, yozish xavfli (Logs'ni ko'ring)")
+        data = json.dumps(payload, ensure_ascii=False, indent=1).encode()
+        msg = await bot.send_document(
+            OWNER_ID, BufferedInputFile(data, filename=filename),
+            caption=f"{caption} Bu xabarni o'chirmang.", disable_notification=True)
+        old, store[key] = store[key], {"id": msg.document.file_id, "m": msg.message_id}
+        if not await save_subscribers(bot):
+            store[key] = old
+            try:
+                await bot.delete_message(OWNER_ID, msg.message_id)
+            except Exception:
+                pass
+            raise RuntimeError("holat saqlanmadi (OWNER_ID to'g'rimi?)")
+        if old:
+            try:
+                await bot.delete_message(OWNER_ID, old["m"])
+            except Exception:
+                pass
+
+
+async def load_branches(bot: Bot):
+    items = await load_doc(bot, "f")
+    if items is not None:
+        br.EXTRA[:] = [e for e in items if br.valid_extra(e)]
+        log.info("Qo'shilgan filiallar tiklandi: %d ta", len(br.EXTRA))
 
 
 async def save_branches(bot: Bot):
-    """Ro'yxatni fayl qilib egasining chatiga yuboradi, file_id ni qadalgan xabarga yozadi."""
-    if not store["branches_ok"]:
-        raise RuntimeError("zaxira fayli o'qilmagan, yozish xavfli (Logs'ni ko'ring)")
-    data = json.dumps(br.EXTRA, ensure_ascii=False, indent=1).encode()
-    msg = await bot.send_document(
-        OWNER_ID, BufferedInputFile(data, filename="filiallar_zaxira.json"),
-        caption="Filiallar zaxirasi. Bu xabarni o'chirmang.", disable_notification=True)
-    old, store["file"] = store["file"], {"id": msg.document.file_id, "m": msg.message_id}
-    if not await save_subscribers(bot):
-        store["file"] = old
-        try:
-            await bot.delete_message(OWNER_ID, msg.message_id)
-        except Exception:
-            pass
-        raise RuntimeError("holat saqlanmadi (OWNER_ID to'g'rimi?)")
-    if old:
-        try:
-            await bot.delete_message(OWNER_ID, old["m"])
-        except Exception:
-            pass
+    await save_doc(bot, "f", br.EXTRA, "filiallar_zaxira.json", "Filiallar zaxirasi.")
+
+
+async def load_days(bot: Bot):
+    saved = await load_doc(bot, "d")
+    if isinstance(saved, dict):
+        for day, rec in saved.items():
+            if day not in days and isinstance(rec, dict) and "b" in rec and "s" in rec:
+                days[day] = rec
+        log.info("Kunlik arxiv tiklandi: %d kun", len(days))
+
+
+async def save_days(bot: Bot):
+    if OWNER_ID:
+        await save_doc(bot, "d", days, "kunlik_arxiv.json", "Kunlik kurslar arxivi.")
 
 
 # ---------- Handlerlar ----------
@@ -304,6 +336,37 @@ async def start(message: Message):
 async def kurs(message: Message):
     text = await get_message()
     await message.answer(text or ERROR, reply_markup=KEYBOARD)
+
+
+def weekly_text():
+    """Oxirgi 7 kun ichidagi yozuvlardan hisobot. Ma'lumot yetmasa None."""
+    today = datetime.now(TZ).date()
+    window = [(d, days[d]) for d in sorted(days)
+              if 0 <= (today - datetime.strptime(d, "%Y-%m-%d").date()).days <= 6]
+    if len(window) < 2:
+        return None
+    return build_weekly(window, FOOTER)
+
+
+@dp.message(Command("hafta"), F.from_user.id == OWNER_ID)
+async def weekly_preview(message: Message):
+    """Faqat egasi: haftalik hisobotni o'ziga ko'rsatadi (kanalga ketmaydi)."""
+    text = weekly_text()
+    await message.answer(text or "Hozircha kamida 2 kunlik ma'lumot yo'q. Ertaga qayta urinib ko'ring.")
+
+
+@dp.message(Command("hafta_post"), F.from_user.id == OWNER_ID)
+async def weekly_post(message: Message, bot: Bot):
+    """Faqat egasi: haftalik hisobotni kanalga hoziroq yuboradi."""
+    text = weekly_text()
+    if not (text and CHANNEL_ID):
+        await message.answer("Ma'lumot yetarli emas yoki CHANNEL_ID yozilmagan.")
+        return
+    try:
+        await bot.send_message(CHANNEL_ID, text)
+        await message.answer("✅ Haftalik hisobot kanalga yuborildi")
+    except Exception as e:
+        await message.answer(f"❌ Yuborilmadi: {e}", parse_mode=None)
 
 
 @dp.message(Command("post"), F.from_user.id == OWNER_ID)
@@ -631,12 +694,13 @@ async def broadcast(bot: Bot, text: str):
 
 
 async def autopost(bot: Bot):
-    """Belgilangan vaqtlarda kanalga va obunachilarga yuboradi."""
-    sent = None
+    """Belgilangan vaqtlarda kanalga va obunachilarga yuboradi, haftada bir marta hisobot beradi."""
+    sent = weekly_sent = None
     while True:
         now = datetime.now(TZ)
+        hhmm = now.strftime("%H:%M")
         slot = now.strftime("%d %H:%M")
-        if now.strftime("%H:%M") in POST_TIMES and slot != sent:
+        if hhmm in POST_TIMES and slot != sent:
             sent = slot
             try:
                 await update_cache(force=True)  # keshdan emas, hozir bankdan yangisini olamiz
@@ -647,6 +711,22 @@ async def autopost(bot: Bot):
                     log.error("Kurs olinmadi, post chiqmadi: %s", slot)
             except Exception:
                 log.exception("Post yuborilmadi")
+            try:
+                await save_days(bot)  # kunlik arxiv har postdan keyin saqlanadi
+            except Exception:
+                log.exception("Kunlik arxiv saqlanmadi")
+        if (CHANNEL_ID and now.weekday() == WEEKLY_DAY and hhmm == WEEKLY_TIME
+                and weekly_sent != now.date()):
+            weekly_sent = now.date()
+            text = weekly_text()
+            if text:
+                try:
+                    await bot.send_message(CHANNEL_ID, text)
+                    log.info("Haftalik hisobot yuborildi")
+                except Exception:
+                    log.exception("Haftalik hisobot yuborilmadi")
+            else:
+                log.warning("Haftalik hisobot uchun ma'lumot yetarli emas")
         await asyncio.sleep(20)
 
 
@@ -666,6 +746,7 @@ def main():
                                   allowed_updates=["message", "callback_query"])
         await load_subscribers(bot)
         await load_branches(bot)
+        await load_days(bot)
         tasks.append(asyncio.create_task(refresher()))
         tasks.append(asyncio.create_task(autopost(bot)))
 

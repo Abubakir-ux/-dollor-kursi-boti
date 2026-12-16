@@ -40,7 +40,8 @@ def load():
                     entry = {
                         "name": str(item.get("nom") or "Filial"),
                         "address": str(item["manzil"]),
-                        "lat": float(item["lat"]), "lon": float(item["lon"]),
+                        "lat": float(item["lat"]) if item.get("lat") is not None else None,
+                        "lon": float(item["lon"]) if item.get("lon") is not None else None,
                         "phone": item.get("telefon"), "hours": item.get("vaqt"),
                     }
                 except Exception:
@@ -58,7 +59,8 @@ EXTRA: list[dict] = []  # bot orqali qo'shilganlar (egasi qo'shadi, Telegram'da 
 def valid_extra(e):
     try:
         return (e["bank"] in BANK_LIST and e["region"] in REGIONS and e["name"] and e["address"]
-                and -90 <= float(e["lat"]) <= 90 and -180 <= float(e["lon"]) <= 180)
+                and (e.get("lat") is None or (-90 <= float(e["lat"]) <= 90
+                                              and -180 <= float(e["lon"]) <= 180)))
     except Exception:
         return False
 
@@ -69,6 +71,13 @@ def get(bank_idx, region_idx):
     for e in EXTRA:
         if e["bank"] == bank and e["region"] == region:
             items.append({"name": e["name"], "address": e["address"],
-                          "lat": float(e["lat"]), "lon": float(e["lon"]),
+                          "lat": float(e["lat"]) if e.get("lat") is not None else None,
+                          "lon": float(e["lon"]) if e.get("lon") is not None else None,
                           "phone": e.get("phone"), "hours": e.get("hours")})
     return items
+
+
+def map_url(bank, item):
+    """Koordinata bo'lmasa, manzil bo'yicha Google Maps qidiruvi ochiladi."""
+    from urllib.parse import quote
+    return "https://www.google.com/maps/search/?api=1&query=" + quote(f"{bank}, {item['address']}")

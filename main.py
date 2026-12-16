@@ -459,7 +459,8 @@ async def add_text(message: Message):
         return
     adding[message.chat.id].update(step="loc", name=name, address=address)
     await message.answer("📍 Endi <b>lokatsiyani</b> yuboring: 📎 → Lokatsiya (joyni xaritadan tanlang).\n"
-                         "Yoki koordinatani yozing: <code>41.2753, 69.2038</code>")
+                         "Yoki koordinatani yozing: <code>41.2753, 69.2038</code>\n"
+                         "Lokatsiya yo'q bo'lsa <b>yo'q</b> deb yozing, manzil bo'yicha xarita havolasi ishlaydi.")
 
 
 async def add_finish(message: Message, bot: Bot, lat: float, lon: float):
@@ -489,11 +490,15 @@ async def add_location(message: Message, bot: Bot):
 
 @dp.message(F.text, ADMIN, PRIVATE, step_is("loc"), lambda m: m.text not in labels)
 async def add_coords(message: Message, bot: Bot):
+    if message.text.strip().lower() in ("yo'q", "yoq", "-", "o'tkazish"):
+        await add_finish(message, bot, None, None)  # manzil bo'yicha Google Maps havolasi ishlaydi
+        return
     m = COORD.match(message.text)
     lat, lon = (float(m.group(1)), float(m.group(2))) if m else (None, None)
     if lat is None or not (37 <= lat <= 46 and 55 <= lon <= 74):
         await message.answer("Lokatsiya tugmasi orqali yuboring yoki koordinatani shunday yozing: "
-                             "<code>41.2753, 69.2038</code> (O'zbekiston hududida bo'lsin).")
+                             "<code>41.2753, 69.2038</code> (O'zbekiston hududida bo'lsin) "
+                             "yoki <b>yo'q</b> deb yozing.")
         return
     await add_finish(message, bot, lat, lon)
 
@@ -654,6 +659,12 @@ async def confirm_branch(call: CallbackQuery, bot: Bot):
         return
     item = items[i % len(items)]
     await call.answer()
+    if item["lat"] is None:  # koordinata yo'q: manzil bo'yicha xarita havolasi
+        await call.message.answer(
+            f"📍 <b>{escape(br.BANK_LIST[b])} — {escape(item['name'])}</b>\n{escape(item['address'])}",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
+                text="🗺 Xaritada ochish", url=br.map_url(br.BANK_LIST[b], item))]]))
+        return
     await bot.send_venue(
         call.message.chat.id, item["lat"], item["lon"],
         title=f"{br.BANK_LIST[b]} — {item['name']}"[:100], address=item["address"][:200])

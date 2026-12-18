@@ -63,5 +63,67 @@
     "manzil": "Farg'ona shahri, Universitet ko'chasi, 39-uy"
    }
   ]
+ },
+ "Hamkorbank": {
+  "Andijon": [
+   {
+    "nom": "Bosh ofis",
+    "manzil": "Andijon sh., Boburshoh ko'chasi, 85"
+   }
+  ],
+  "Samarqand": [
+   {
+    "nom": "Samarqand filiali",
+    "manzil": "Samarqand sh., Amir Temur ko'chasi, 149"
+   }
+  ],
+  "Toshkent shahri": [
+   {
+    "nom": "Toshkent filiali",
+    "manzil": "Toshkent sh., Chilonzor tumani, Olmazor Furqat ko'chasi, 14"
+   }
+  ],
+  "Navoiy": [
+   {
+    "nom": "Navoiy filiali",
+    "manzil": "Navoiy sh., G'alaba ko'chasi, 198"
+   }
+  ],
+  "Buxoro": [
+   {
+    "nom": "Buxoro filiali",
+    "manzil": "Buxoro sh., K. Murtazoeva ko'chasi, 5"
+   }
+  ],
+  "Farg'ona": [
+   {
+    "nom": "Farg'ona viloyat filiali",
+    "manzil": "Farg'ona sh., Murabbiylar ko'chasi, 41"
+   }
+  ],
+  "Qoraqalpog'iston": [
+   {
+    "nom": "Nukus filiali",
+    "manzil": "Nukus sh., Amir Temur ko'chasi, 135"
+   }
+  ],
+  "Xorazm": [
+   {
+    "nom": "Urganch filiali",
+    "manzil": "Urganch sh., Paxlavon Mahmud ko'chasi, 59"
+   }
+  ],
+  "Qashqadaryo": [
+   {
+    "nom": "Qarshi filiali",
+    "manzil": "Qarshi sh., Amir Temur ko'chasi, 41"
+   }
+  ],
+  "Namangan": [
+   {
+    "nom": "Namangan viloyati filiali",
+    "manzil": "Namangan sh., Amir Temur ko'chasi, 110"
+   }
+  ]
  }
 }

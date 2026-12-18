@@ -5,7 +5,7 @@ import logging
 import os
 import re
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from aiogram import Bot, Dispatcher, F
@@ -22,7 +22,7 @@ from aiohttp import web
 from html import escape
 
 import branches as br
-from message import build, build_weekly, money, short
+from message import build, build_monthly, build_weekly, money, short
 from rates import fetch_all
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
@@ -34,6 +34,7 @@ PORT = int(os.getenv("PORT", "10000"))
 CHANNEL_ID = os.getenv("CHANNEL_ID", "")                     # ixtiyoriy
 WEEKLY_DAY = int(os.getenv("WEEKLY_DAY") or 6)  # 0=dushanba ... 6=yakshanba
 WEEKLY_TIME = os.getenv("WEEKLY_TIME") or "09:00"
+MONTHLY_TIME = os.getenv("MONTHLY_TIME") or "09:30"  # har oyning 1-kuni
 POST_TIMES = [t.strip() for t in os.getenv("POST_TIMES", "08:00,13:00,18:00").split(",")]
 FOOTER = os.getenv("FOOTER", "")
 OWNER_ID = int(os.getenv("OWNER_ID") or 0)
@@ -76,7 +77,7 @@ async def update_cache(force=False):
         if history["best"] != list(best_now):
             history["best"], changed = list(best_now), True
         days[today] = {"b": best_now[0], "s": best_now[1], "c": data.get("cbu")}
-        for old_day in sorted(days)[:-45]:  # oxirgi 45 kun yetadi
+        for old_day in sorted(days)[:-100]:  # oxirgi 100 kun yetadi
             del days[old_day]
         cache["previous"] = tuple(history["prev"]) if history["prev"] else None
         cache.update(data=data, best=best_now, at=time.monotonic(), updated=now)
@@ -120,7 +121,8 @@ MODES = {
     "💰 So'm → Rubl": ("rub", False, "💰 Necha so'm? Raqam yozing, masalan: <b>400000</b> yoki <b>400 ming</b>"),
 }
 BTN_NOTIFY, BTN_CHANNEL = "🔔 Xabarnoma", "📢 Kanal"
-labels = [*MODES, BTN_NOTIFY, BTN_CHANNEL]
+BTN_WEEK, BTN_MONTH = "📊 Haftalik", "📅 Oylik"
+labels = [*MODES, BTN_WEEK, BTN_MONTH, BTN_NOTIFY, BTN_CHANNEL]
 MENU = ReplyKeyboardMarkup(
     keyboard=[[KeyboardButton(text=a), KeyboardButton(text=b)]
               for a, b in zip(labels[::2], labels[1::2])],
@@ -348,11 +350,53 @@ def weekly_text():
     return build_weekly(window, FOOTER)
 
 
+def monthly_text(calendar_prev=False):
+    """calendar_prev=True: o'tgan kalendar oy (kanal uchun); aks holda oxirgi 30 kun (bot uchun)."""
+    today = datetime.now(TZ).date()
+    if calendar_prev:
+        first_this = today.replace(day=1)
+        prefix = (first_this - timedelta(days=1)).strftime("%Y-%m")
+        window = [(d, days[d]) for d in sorted(days) if d.startswith(prefix)]
+    else:
+        window = [(d, days[d]) for d in sorted(days)
+                  if 0 <= (today - datetime.strptime(d, "%Y-%m-%d").date()).days <= 29]
+    if len(window) < 2:
+        return None
+    return build_monthly(window, FOOTER)
+
+
+NO_DATA = "Hozircha ma'lumot yetarli emas, bot kunlik kurslarni yig'ib bormoqda. Ertaroq qayta urinib ko'ring."
+
+
+@dp.message(F.text == BTN_WEEK, PRIVATE)
+async def week_btn(message: Message):
+    await message.answer(weekly_text() or NO_DATA)
+
+
+@dp.message(F.text == BTN_MONTH, PRIVATE)
+async def month_btn(message: Message):
+    await message.answer(monthly_text() or NO_DATA)
+
+
 @dp.message(Command("hafta"), F.from_user.id == OWNER_ID)
 async def weekly_preview(message: Message):
     """Faqat egasi: haftalik hisobotni o'ziga ko'rsatadi (kanalga ketmaydi)."""
     text = weekly_text()
     await message.answer(text or "Hozircha kamida 2 kunlik ma'lumot yo'q. Ertaga qayta urinib ko'ring.")
+
+
+@dp.message(Command("oy_post"), F.from_user.id == OWNER_ID)
+async def monthly_post(message: Message, bot: Bot):
+    """Faqat egasi: o'tgan oy hisobotini kanalga hoziroq yuboradi (yoki ma'lumot kam bo'lsa oxirgi 30 kunni)."""
+    text = monthly_text(True) or monthly_text()
+    if not (text and CHANNEL_ID):
+        await message.answer("Ma'lumot yetarli emas yoki CHANNEL_ID yozilmagan.")
+        return
+    try:
+        await bot.send_message(CHANNEL_ID, text)
+        await message.answer("✅ Oylik hisobot kanalga yuborildi")
+    except Exception as e:
+        await message.answer(f"❌ Yuborilmadi: {e}", parse_mode=None)
 
 
 @dp.message(Command("hafta_post"), F.from_user.id == OWNER_ID)
@@ -706,7 +750,7 @@ async def broadcast(bot: Bot, text: str):
 
 async def autopost(bot: Bot):
     """Belgilangan vaqtlarda kanalga va obunachilarga yuboradi, haftada bir marta hisobot beradi."""
-    sent = weekly_sent = None
+    sent = weekly_sent = monthly_sent = None
     while True:
         now = datetime.now(TZ)
         hhmm = now.strftime("%H:%M")
@@ -738,6 +782,15 @@ async def autopost(bot: Bot):
                     log.exception("Haftalik hisobot yuborilmadi")
             else:
                 log.warning("Haftalik hisobot uchun ma'lumot yetarli emas")
+        if (CHANNEL_ID and now.day == 1 and hhmm == MONTHLY_TIME and monthly_sent != now.date()):
+            monthly_sent = now.date()
+            text = monthly_text(True)
+            if text:
+                try:
+                    await bot.send_message(CHANNEL_ID, text)
+                    log.info("Oylik hisobot yuborildi")
+                except Exception:
+                    log.exception("Oylik hisobot yuborilmadi")
         await asyncio.sleep(20)
 
 

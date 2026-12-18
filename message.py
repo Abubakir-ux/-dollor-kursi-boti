@@ -76,14 +76,19 @@ def dm(iso):
     return f"{iso[8:10]}.{iso[5:7]}"
 
 
-def build_weekly(entries, footer=""):
+def avg(entries, key):
+    return sum(rec[key] for _, rec in entries) / len(entries)
+
+
+def build_report(entries, footer="", monthly=False):
     """entries: [(sana 'YYYY-MM-DD', {'b': xarid, 's': sotuv, 'c': MB kursi}), ...] eskidan yangiga."""
     (d0, first), (d1, last) = entries[0], entries[-1]
+    word, name = ("Oy", "OYLIK") if monthly else ("Hafta", "HAFTALIK")
     trend = last["b"] - first["b"]
-    summary = ("📈 Hafta davomida dollar <b>qimmatlashdi</b>" if trend > 0 else
-               "📉 Hafta davomida dollar <b>arzonlashdi</b>" if trend < 0 else
-               "➖ Hafta davomida kurs <b>o'zgarmadi</b>")
-    lines = ["📊 <b>HAFTALIK HISOBOT ($)</b>", f"🗓 {dm(d0)} — {dm(d1)}.{d1[:4]}", LINE, summary, ""]
+    summary = (f"📈 {word} davomida dollar <b>qimmatlashdi</b>" if trend > 0 else
+               f"📉 {word} davomida dollar <b>arzonlashdi</b>" if trend < 0 else
+               f"➖ {word} davomida kurs <b>o'zgarmadi</b>")
+    lines = [f"📊 <b>{name} HISOBOT ($)</b>", f"🗓 {dm(d0)} — {dm(d1)}.{d1[:4]}", LINE, summary, ""]
     for title, key, note in (("Eng yaxshi xarid", "b", "bank oladi"),
                              ("Eng yaxshi sotuv", "s", "bank sotadi")):
         series = [(rec[key], d) for d, rec in entries]
@@ -91,14 +96,33 @@ def build_weekly(entries, footer=""):
         lines += [f"💵 <b>{title}</b> ({note})",
                   f"Oldin: {money(first[key])} so'm",
                   f"Hozir: <b>{money(last[key])} so'm</b> ({change(last[key], first[key])})",
+                  f"⚖️ O'rtacha: {money(round(avg(entries, key)))} so'm",
                   f"📈 Eng baland: {money(hi[0])} ({dm(hi[1])})",
                   f"📉 Eng past: {money(lo[0])} ({dm(lo[1])})", ""]
-    if first.get("c") and last.get("c"):
+    cb = [(d, r) for d, r in entries if r.get("c")]
+    if len(cb) >= 2:
         lines += ["🏛 <b>Markaziy bank kursi</b>",
-                  f"Oldin: {money(first['c'])} so'm",
-                  f"Hozir: <b>{money(last['c'])} so'm</b> ({change(last['c'], first['c'])})", ""]
-    lines += [LINE, "📅 <b>Kunlar bo'yicha</b> (xarid | sotuv)"]
-    lines += [f"{dm(d)} — {money(rec['b'])} | {money(rec['s'])}" for d, rec in entries]
+                  f"Oldin: {money(cb[0][1]['c'])} so'm",
+                  f"Hozir: <b>{money(cb[-1][1]['c'])} so'm</b> ({change(cb[-1][1]['c'], cb[0][1]['c'])})",
+                  f"⚖️ O'rtacha: {money(round(avg(cb, 'c')))} so'm", ""]
+    lines.append(LINE)
+    if monthly:  # 7 kunlik bo'laklar bo'yicha o'rtacha
+        lines.append("📅 <b>Haftalar bo'yicha o'rtacha</b> (xarid | sotuv)")
+        for k in range(0, len(entries), 7):
+            ch = entries[k:k + 7]
+            lines.append(f"{dm(ch[0][0])}–{dm(ch[-1][0])} — "
+                         f"{money(round(avg(ch, 'b')))} | {money(round(avg(ch, 's')))}")
+    else:
+        lines.append("📅 <b>Kunlar bo'yicha</b> (xarid | sotuv)")
+        lines += [f"{dm(d)} — {money(rec['b'])} | {money(rec['s'])}" for d, rec in entries]
     if footer:
         lines += ["", escape(footer)]
     return "\n".join(lines)
+
+
+def build_weekly(entries, footer=""):
+    return build_report(entries, footer)
+
+
+def build_monthly(entries, footer=""):
+    return build_report(entries, footer, monthly=True)
